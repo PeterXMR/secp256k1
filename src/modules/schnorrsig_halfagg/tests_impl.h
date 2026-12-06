@@ -307,6 +307,17 @@ static void test_schnorrsig_aggregate_overflow_internal(void) {
     }
 }
 
+static void test_schnorrsig_aggverify_s_range(void) {
+    unsigned char aggsig[32];
+
+    memset(aggsig, 0, sizeof(aggsig));
+    CHECK(secp256k1_schnorrsig_aggverify(CTX, NULL, NULL, 0, aggsig, sizeof(aggsig)) == 1);
+    aggsig[31] = 1;
+    CHECK(secp256k1_schnorrsig_aggverify(CTX, NULL, NULL, 0, aggsig, sizeof(aggsig)) == 0);
+    memcpy(aggsig, secp256k1_group_order_bytes, sizeof(aggsig));
+    CHECK(secp256k1_schnorrsig_aggverify(CTX, NULL, NULL, 0, aggsig, sizeof(aggsig)) == 0);
+}
+
 /* In this test, we check that inc_aggregate reads the s of the input aggregate
  * signature also if n_before is 0, while aggregate starts from the empty
  * aggregate signature and does not read the output buffer. */
@@ -359,6 +370,7 @@ static const struct tf_test_entry tests_schnorrsig_halfagg[] = {
     CASE1(test_schnorrsig_aggregate_api),
     CASE1(test_schnorrsig_aggregate_unforge),
     CASE1(test_schnorrsig_aggregate_overflow),
+    CASE1(test_schnorrsig_aggverify_s_range),
     CASE1(test_schnorrsig_inc_aggregate_no_before),
 };
 
