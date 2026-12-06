@@ -228,6 +228,36 @@ static void fullagg_api_tests(void) {
                                              pubnonce_ptr, 2, 0) == 0);
     }
 
+    {
+        secp256k1_fullagg_secnonce secnonce_tmp;
+        secp256k1_fullagg_session swapped_session;
+        const secp256k1_xonly_pubkey *swapped_pk_ptr[2];
+        secp256k1_keypair invalid_keypair;
+        memset(&invalid_keypair, 0, sizeof(invalid_keypair));
+
+        swapped_pk_ptr[0] = &pk[1];
+        swapped_pk_ptr[1] = &pk[0];
+        CHECK(secp256k1_fullagg_session_init(CTX, &swapped_session, &aggnonce, swapped_pk_ptr, msg_ptr,
+                                             pubnonce_ptr, 2) == 1);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK(secp256k1_fullagg_partial_sign(CTX, &partial_sig[0], &secnonce_tmp, &keypair[1],
+                                             msg[0], &swapped_session, swapped_pk_ptr, msg_ptr,
+                                             pubnonce_ptr, 2, 0) == 0);
+        CHECK(secp256k1_memcmp_var(&secnonce_tmp, zeros132, sizeof(secnonce_tmp)) == 0);
+
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK(secp256k1_fullagg_partial_sign(CTX, &partial_sig[0], &secnonce_tmp, &keypair[0],
+                                             msg[0], &session, pk_ptr, msg_ptr,
+                                             pubnonce_ptr, 2, 2) == 0);
+        CHECK(secp256k1_memcmp_var(&secnonce_tmp, zeros132, sizeof(secnonce_tmp)) == 0);
+
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_ILLEGAL(CTX, secp256k1_fullagg_partial_sign(CTX, &partial_sig[0], &secnonce_tmp, &invalid_keypair,
+                                                          msg[0], &session, pk_ptr, msg_ptr,
+                                                          pubnonce_ptr, 2, 0));
+        CHECK(secp256k1_memcmp_var(&secnonce_tmp, zeros132, sizeof(secnonce_tmp)) == 0);
+    }
+
     /* Partial signing */
     for (i = 0; i < 2; i++) {
         secp256k1_fullagg_secnonce secnonce_tmp;
