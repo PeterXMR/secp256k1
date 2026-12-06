@@ -11,7 +11,9 @@
 #include "../../../include/secp256k1_schnorrsig_halfagg.h"
 
 /* Number of signatures in the benchmarked aggregate */
+#ifndef HALFAGG_BENCH_N_SIGS
 #define HALFAGG_BENCH_N_SIGS 3
+#endif
 
 typedef struct {
     secp256k1_context *ctx;
@@ -55,7 +57,9 @@ static void run_halfagg_bench(int iters, int argc, char** argv) {
         unsigned char sk[32];
         secp256k1_keypair keypair;
 
-        memset(sk, (unsigned char)(i + 1), sizeof(sk));
+        memset(sk, 0x01, sizeof(sk));
+        sk[30] = (unsigned char)(i >> 8);
+        sk[31] = (unsigned char)(i & 0xff);
         memset(&data.msgs32[i * 32], (unsigned char)(i + 0x80), 32);
         CHECK(secp256k1_keypair_create(data.ctx, &keypair, sk));
         CHECK(secp256k1_keypair_xonly_pub(data.ctx, &data.pubkeys[i], NULL, &keypair));
