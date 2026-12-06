@@ -125,96 +125,119 @@ int secp256k1_schnorrsig_aggregate(const secp256k1_context *ctx, unsigned char *
     return secp256k1_schnorrsig_inc_aggregate_internal(ctx, aggsig, aggsig_len, pubkeys, msgs32, sigs64, 0, n, 0);
 }
 
-int secp256k1_schnorrsig_aggverify(const secp256k1_context *ctx, const secp256k1_xonly_pubkey *pubkeys, const unsigned char *msgs32, size_t n, const unsigned char *aggsig, size_t aggsig_len) {
-    size_t i;
-    secp256k1_gej lhs, rhs;
-    secp256k1_scalar s;
-    secp256k1_sha256 hash;
-    int overflow;
-    const secp256k1_hash_ctx *hash_ctx;
+#ifndef SECP256K1_HALFAGG_VERIFY_CHUNK
+#define SECP256K1_HALFAGG_VERIFY_CHUNK 8
+#endif
 
-    VERIFY_CHECK(ctx != NULL);
-    hash_ctx = &ctx->hash_ctx;
-    ARG_CHECK(pubkeys != NULL || n == 0);
-    ARG_CHECK(msgs32 != NULL || n == 0);
-    ARG_CHECK(aggsig != NULL);
+static int secp256k1_schnorrsig_aggverify_parse_s(secp256k1_scalar *s, const unsigned char *aggsig, size_t aggsig_len, size_t n) {
+    int overflow;
 
     /* Check that aggsig_len is correct, i.e., aggsig_len = 32*(n+1) */
     if ((aggsig_len / 32) <= 0 || ((aggsig_len / 32)-1) != n || (aggsig_len % 32) != 0) {
         return 0;
     }
+    secp256k1_scalar_set_b32(s, &aggsig[n*32], &overflow);
+    return !overflow;
+}
 
-    /* Compute the rhs:               */
-    /* Set rhs = 0                    */
-    /* For each i in 0,.., n-1, do:   */
-    /*     (1) z_i = TaggedHash(...)  */
-    /*     (2) T_i = R_i+e_i*P_i      */
-    /*     (3) rhs = rhs + z_i*T_i    */
-    secp256k1_gej_set_infinity(&rhs);
-    secp256k1_schnorrsig_sha256_tagged_aggregation(&hash);
-    for (i = 0; i < n; ++i) {
-        secp256k1_fe rx;
-        secp256k1_ge rp, pp;
-        secp256k1_scalar ei;
-        secp256k1_gej ppj, ti;
+static int secp256k1_schnorrsig_aggverify_term(const secp256k1_context *ctx, secp256k1_sha256 *hash, const secp256k1_xonly_pubkey *pubkey, const unsigned char *msg32, const unsigned char *r32, int first, secp256k1_ge *rp, secp256k1_ge *pp, secp256k1_scalar *zi, secp256k1_scalar *zei) {
+    const secp256k1_hash_ctx *hash_ctx = &ctx->hash_ctx;
+    secp256k1_fe rx;
+    secp256k1_scalar ei;
+    unsigned char pk_ser[32];
 
-        unsigned char pk_ser[32];
-        unsigned char hashoutput[32];
-        secp256k1_sha256 hashcopy;
-        secp256k1_scalar zi;
-
-        /* Step 0: Serialize pk_i into pk_ser   */
-        /* We need that in Step 1 and in Step 2 */
-        if (!secp256k1_xonly_pubkey_load(ctx, &pp, &pubkeys[i])) {
-            return 0;
-        }
-        secp256k1_fe_get_b32(pk_ser, &pp.x);
-
-        /* Step 1: z_i = TaggedHash(...) */
-        /* 1.a) Write into hash r_i, pk_i, m_i */
-        secp256k1_sha256_write(hash_ctx, &hash, &aggsig[i*32], 32);
-        secp256k1_sha256_write(hash_ctx, &hash, pk_ser, 32);
-        secp256k1_sha256_write(hash_ctx, &hash, &msgs32[i*32], 32);
-        /* 1.b) Copy the hash */
-        hashcopy = hash;
-        /* 1.c) Finalize the copy to get zi*/
-        secp256k1_sha256_finalize(hash_ctx, &hashcopy, hashoutput);
-        secp256k1_scalar_set_b32(&zi, hashoutput, NULL);
-
-        /* Step 2: T_i = R_i+e_i*P_i */
-        /* 2.a) R_i = lift_x(int(r_i)); fail if that fails */
-        if (!secp256k1_fe_set_b32_limit(&rx, &aggsig[i*32])) {
-            return 0;
-        }
-        if (!secp256k1_ge_set_xo_var(&rp, &rx, 0)) {
-            return 0;
-        }
-
-        /* 2.b) e_i = int(hash_{BIP0340/challenge}(bytes(r_i) || pk_i || m_i)) mod n */
-        secp256k1_schnorrsig_challenge(hash_ctx, &ei, &aggsig[i*32], &msgs32[i*32], 32, pk_ser);
-        secp256k1_gej_set_ge(&ppj, &pp);
-        /* 2.c) T_i = R_i + e_i*P_i */
-        secp256k1_ecmult(&ti, &ppj, &ei, NULL);
-        secp256k1_gej_add_ge_var(&ti, &ti, &rp, NULL);
-
-        /* Step 3: rhs = rhs + zi*T_i  */
-        /* Note that if i == 0, then zi = 1 implicitly */
-        if (i != 0) secp256k1_ecmult(&ti, &ti, &zi, NULL);
-        secp256k1_gej_add_var(&rhs, &rhs, &ti, NULL);
-    }
-
-    /* Compute lhs = s*G. s is public (part of the aggregate signature), so we
-     * use the variable-time secp256k1_ecmult with the precomputed G table
-     * instead of constant-time secp256k1_ecmult_gen. This is faster and needs
-     * no ecmult_gen context, so aggverify works with secp256k1_context_static. */
-    secp256k1_scalar_set_b32(&s, &aggsig[n*32], &overflow);
-    if (overflow) {
+    /* Step 0: Serialize pk_i into pk_ser   */
+    /* We need that in Step 1 and in Step 2 */
+    if (!secp256k1_xonly_pubkey_load(ctx, pp, pubkey)) {
         return 0;
     }
-    secp256k1_ecmult(&lhs, &rhs, &secp256k1_scalar_zero, &s);
+    secp256k1_fe_get_b32(pk_ser, &pp->x);
 
-    /* Check that lhs == rhs */
-    return secp256k1_gej_eq_var(&lhs, &rhs);
+    /* Step 1: z_i = TaggedHash(...) */
+    /* 1.a) Write into hash r_i, pk_i, m_i */
+    secp256k1_sha256_write(hash_ctx, hash, r32, 32);
+    secp256k1_sha256_write(hash_ctx, hash, pk_ser, 32);
+    secp256k1_sha256_write(hash_ctx, hash, msg32, 32);
+    if (first) {
+        *zi = secp256k1_scalar_one;
+    } else {
+        unsigned char hashoutput[32];
+        secp256k1_sha256 hashcopy = *hash;
+        secp256k1_sha256_finalize(hash_ctx, &hashcopy, hashoutput);
+        secp256k1_scalar_set_b32(zi, hashoutput, NULL);
+    }
+
+    /* 2.a) R_i = lift_x(int(r_i)); fail if that fails */
+    if (!secp256k1_fe_set_b32_limit(&rx, r32)) {
+        return 0;
+    }
+    if (!secp256k1_ge_set_xo_var(rp, &rx, 0)) {
+        return 0;
+    }
+
+    /* 2.b) e_i = int(hash_{BIP0340/challenge}(bytes(r_i) || pk_i || m_i)) mod n */
+    secp256k1_schnorrsig_challenge(hash_ctx, &ei, r32, msg32, 32, pk_ser);
+    secp256k1_scalar_mul(zei, zi, &ei);
+    return 1;
+}
+
+static int secp256k1_schnorrsig_aggverify_stack(const secp256k1_context *ctx, const secp256k1_xonly_pubkey *pubkeys, const unsigned char *msgs32, size_t n, const unsigned char *aggsig, const secp256k1_scalar *s) {
+    secp256k1_gej pts[2 * SECP256K1_HALFAGG_VERIFY_CHUNK];
+    secp256k1_scalar scs[2 * SECP256K1_HALFAGG_VERIFY_CHUNK];
+    secp256k1_fe aux[2 * SECP256K1_HALFAGG_VERIFY_CHUNK * ECMULT_TABLE_SIZE(WINDOW_A)];
+    secp256k1_ge pre_a[2 * SECP256K1_HALFAGG_VERIFY_CHUNK * ECMULT_TABLE_SIZE(WINDOW_A)];
+    struct secp256k1_strauss_point_state ps[2 * SECP256K1_HALFAGG_VERIFY_CHUNK];
+    struct secp256k1_strauss_state state;
+    secp256k1_gej acc, part;
+    secp256k1_scalar neg_s;
+    const secp256k1_scalar *g_sc;
+    secp256k1_sha256 hash;
+    size_t i, k;
+
+    if (n == 0) {
+        return secp256k1_scalar_is_zero(s);
+    }
+    secp256k1_scalar_negate(&neg_s, s);
+    g_sc = &neg_s;
+    state.aux = aux;
+    state.pre_a = pre_a;
+    state.ps = ps;
+
+    secp256k1_gej_set_infinity(&acc);
+    secp256k1_schnorrsig_sha256_tagged_aggregation(&hash);
+    k = 0;
+    for (i = 0; i < n; ++i) {
+        secp256k1_ge rp, pp;
+
+        if (!secp256k1_schnorrsig_aggverify_term(ctx, &hash, &pubkeys[i], &msgs32[i*32], &aggsig[i*32], i == 0, &rp, &pp, &scs[2*k], &scs[2*k + 1])) {
+            return 0;
+        }
+        secp256k1_gej_set_ge(&pts[2*k], &rp);
+        secp256k1_gej_set_ge(&pts[2*k + 1], &pp);
+        ++k;
+
+        if (k == SECP256K1_HALFAGG_VERIFY_CHUNK || i == n - 1) {
+            secp256k1_ecmult_strauss_wnaf(&state, &part, 2*k, pts, scs, g_sc);
+            secp256k1_gej_add_var(&acc, &acc, &part, NULL);
+            g_sc = NULL;
+            k = 0;
+        }
+    }
+    return secp256k1_gej_is_infinity(&acc);
+}
+
+int secp256k1_schnorrsig_aggverify(const secp256k1_context *ctx, const secp256k1_xonly_pubkey *pubkeys, const unsigned char *msgs32, size_t n, const unsigned char *aggsig, size_t aggsig_len) {
+    secp256k1_scalar s;
+
+    VERIFY_CHECK(ctx != NULL);
+    ARG_CHECK(pubkeys != NULL || n == 0);
+    ARG_CHECK(msgs32 != NULL || n == 0);
+    ARG_CHECK(aggsig != NULL);
+
+    if (!secp256k1_schnorrsig_aggverify_parse_s(&s, aggsig, aggsig_len, n)) {
+        return 0;
+    }
+    return secp256k1_schnorrsig_aggverify_stack(ctx, pubkeys, msgs32, n, aggsig, &s);
 }
 
 #endif
