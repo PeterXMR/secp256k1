@@ -318,6 +318,50 @@ static void test_schnorrsig_aggverify_s_range(void) {
     CHECK(secp256k1_schnorrsig_aggverify(CTX, NULL, NULL, 0, aggsig, sizeof(aggsig)) == 0);
 }
 
+static void test_schnorrsig_aggverify_with_buffer_internal(void) {
+    secp256k1_xonly_pubkey pubkeys[N_MAX];
+    unsigned char msgs32[N_MAX*32];
+    unsigned char sigs64[N_MAX*64];
+    unsigned char aggsig[32*(N_MAX + 1)];
+    size_t aggsig_len = sizeof(aggsig);
+    size_t n = testrand_int(N_MAX + 1);
+    size_t full, lens[6];
+    unsigned char *buf;
+    size_t j;
+    int tamper;
+
+    test_schnorrsig_aggregate_input_helper(pubkeys, msgs32, sigs64, n);
+    CHECK(secp256k1_schnorrsig_aggregate(CTX, aggsig, &aggsig_len, pubkeys, msgs32, sigs64, n));
+    full = secp256k1_schnorrsig_aggverify_buffer_size(n);
+    buf = (unsigned char *)malloc(full + 1);
+    CHECK(buf != NULL);
+    lens[0] = 0;
+    lens[1] = 64;
+    lens[2] = full / 4;
+    lens[3] = full / 2;
+    lens[4] = full - full / 8;
+    lens[5] = full;
+
+    for (tamper = 0; tamper < 2; ++tamper) {
+        int expected;
+        if (tamper) {
+            aggsig[testrand_int(aggsig_len)] ^= 1;
+        }
+        expected = secp256k1_schnorrsig_aggverify(CTX, pubkeys, msgs32, n, aggsig, aggsig_len);
+        CHECK(expected == !tamper);
+        CHECK(secp256k1_schnorrsig_aggverify_with_buffer(CTX, NULL, 0, pubkeys, msgs32, n, aggsig, aggsig_len) == expected);
+        CHECK(secp256k1_schnorrsig_aggverify_with_buffer(STATIC_CTX, buf, full, pubkeys, msgs32, n, aggsig, aggsig_len) == expected);
+        for (j = 0; j < sizeof(lens)/sizeof(lens[0]); ++j) {
+            CHECK(secp256k1_schnorrsig_aggverify_with_buffer(CTX, buf, lens[j], pubkeys, msgs32, n, aggsig, aggsig_len) == expected);
+            CHECK(secp256k1_schnorrsig_aggverify_with_buffer(CTX, buf + 1, lens[j], pubkeys, msgs32, n, aggsig, aggsig_len) == expected);
+        }
+    }
+    CHECK(secp256k1_schnorrsig_aggverify_with_buffer(CTX, buf, full, pubkeys, msgs32, n, aggsig, aggsig_len - 32) == 0);
+    CHECK_ILLEGAL(CTX, secp256k1_schnorrsig_aggverify_with_buffer(CTX, NULL, 1, pubkeys, msgs32, n, aggsig, aggsig_len));
+    CHECK_ILLEGAL(CTX, secp256k1_schnorrsig_aggverify_with_buffer(CTX, buf, full, pubkeys, msgs32, n, NULL, aggsig_len));
+    free(buf);
+}
+
 /* In this test, we check that inc_aggregate reads the s of the input aggregate
  * signature also if n_before is 0, while aggregate starts from the empty
  * aggregate signature and does not read the output buffer. */
@@ -359,6 +403,7 @@ REPEAT_TEST(test_schnorrsig_aggregate)
 REPEAT_TEST(test_schnorrsig_aggregate_api)
 REPEAT_TEST(test_schnorrsig_aggregate_unforge)
 REPEAT_TEST(test_schnorrsig_aggregate_overflow)
+REPEAT_TEST(test_schnorrsig_aggverify_with_buffer)
 REPEAT_TEST(test_schnorrsig_inc_aggregate_no_before)
 
 static const struct tf_test_entry tests_schnorrsig_halfagg[] = {
@@ -371,6 +416,7 @@ static const struct tf_test_entry tests_schnorrsig_halfagg[] = {
     CASE1(test_schnorrsig_aggregate_unforge),
     CASE1(test_schnorrsig_aggregate_overflow),
     CASE1(test_schnorrsig_aggverify_s_range),
+    CASE1(test_schnorrsig_aggverify_with_buffer),
     CASE1(test_schnorrsig_inc_aggregate_no_before),
 };
 

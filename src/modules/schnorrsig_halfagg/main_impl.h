@@ -226,6 +226,95 @@ static int secp256k1_schnorrsig_aggverify_stack(const secp256k1_context *ctx, co
     return secp256k1_gej_is_infinity(&acc);
 }
 
+typedef struct {
+    const secp256k1_ge *pts;
+    const secp256k1_scalar *scs;
+} secp256k1_schnorrsig_aggverify_ecmult_data;
+
+static int secp256k1_schnorrsig_aggverify_ecmult_cb(secp256k1_scalar *sc, secp256k1_ge *pt, size_t idx, void *data) {
+    const secp256k1_schnorrsig_aggverify_ecmult_data *d = (const secp256k1_schnorrsig_aggverify_ecmult_data *)data;
+    *sc = d->scs[idx];
+    *pt = d->pts[idx];
+    return 1;
+}
+
+static size_t secp256k1_schnorrsig_aggverify_arrays_size(size_t n) {
+    return ROUND_TO_ALIGN(2 * n * sizeof(secp256k1_ge)) + ROUND_TO_ALIGN(2 * n * sizeof(secp256k1_scalar));
+}
+
+size_t secp256k1_schnorrsig_aggverify_buffer_size(size_t n) {
+    size_t n_points, msm;
+
+    if (n == 0) {
+        return 0;
+    }
+    if (n > (SIZE_MAX / 4) / (sizeof(secp256k1_ge) + sizeof(secp256k1_scalar) + 4096)) {
+        return 0;
+    }
+    n_points = 2 * n;
+    if (n_points >= ECMULT_PIPPENGER_THRESHOLD) {
+        msm = secp256k1_pippenger_scratch_size(n_points, secp256k1_pippenger_bucket_window(n_points));
+    } else {
+        msm = secp256k1_strauss_scratch_size(n_points);
+    }
+    return ALIGNMENT + secp256k1_schnorrsig_aggverify_arrays_size(n) + msm + 16 * ALIGNMENT;
+}
+
+int secp256k1_schnorrsig_aggverify_with_buffer(const secp256k1_context *ctx, void *buf, size_t buf_len, const secp256k1_xonly_pubkey *pubkeys, const unsigned char *msgs32, size_t n, const unsigned char *aggsig, size_t aggsig_len) {
+    secp256k1_scratch scratch;
+    secp256k1_schnorrsig_aggverify_ecmult_data data;
+    secp256k1_ge *pts;
+    secp256k1_scalar *scs;
+    secp256k1_scalar s, neg_s;
+    secp256k1_sha256 hash;
+    secp256k1_gej acc;
+    size_t i, misalign;
+
+    VERIFY_CHECK(ctx != NULL);
+    ARG_CHECK(pubkeys != NULL || n == 0);
+    ARG_CHECK(msgs32 != NULL || n == 0);
+    ARG_CHECK(aggsig != NULL);
+    ARG_CHECK(buf != NULL || buf_len == 0);
+
+    if (!secp256k1_schnorrsig_aggverify_parse_s(&s, aggsig, aggsig_len, n)) {
+        return 0;
+    }
+    if (n == 0) {
+        return secp256k1_scalar_is_zero(&s);
+    }
+
+    misalign = buf == NULL ? 0 : (size_t)((uintptr_t)buf % ALIGNMENT);
+    misalign = misalign == 0 ? 0 : ALIGNMENT - misalign;
+    if (buf_len <= misalign || buf_len - misalign < secp256k1_schnorrsig_aggverify_arrays_size(n) + secp256k1_strauss_scratch_size(2) + 8 * ALIGNMENT) {
+        return secp256k1_schnorrsig_aggverify_stack(ctx, pubkeys, msgs32, n, aggsig, &s);
+    }
+    memcpy(scratch.magic, "scratch", 8);
+    scratch.data = (unsigned char *)buf + misalign;
+    scratch.alloc_size = 0;
+    scratch.max_size = buf_len - misalign;
+
+    pts = (secp256k1_ge *)secp256k1_scratch_alloc(&ctx->error_callback, &scratch, 2 * n * sizeof(secp256k1_ge));
+    scs = (secp256k1_scalar *)secp256k1_scratch_alloc(&ctx->error_callback, &scratch, 2 * n * sizeof(secp256k1_scalar));
+    if (pts == NULL || scs == NULL) {
+        return secp256k1_schnorrsig_aggverify_stack(ctx, pubkeys, msgs32, n, aggsig, &s);
+    }
+
+    secp256k1_schnorrsig_sha256_tagged_aggregation(&hash);
+    for (i = 0; i < n; ++i) {
+        if (!secp256k1_schnorrsig_aggverify_term(ctx, &hash, &pubkeys[i], &msgs32[i*32], &aggsig[i*32], i == 0, &pts[2*i], &pts[2*i + 1], &scs[2*i], &scs[2*i + 1])) {
+            return 0;
+        }
+    }
+
+    data.pts = pts;
+    data.scs = scs;
+    secp256k1_scalar_negate(&neg_s, &s);
+    if (!secp256k1_ecmult_multi_var(&ctx->error_callback, &scratch, &acc, &neg_s, secp256k1_schnorrsig_aggverify_ecmult_cb, &data, 2 * n)) {
+        return 0;
+    }
+    return secp256k1_gej_is_infinity(&acc);
+}
+
 int secp256k1_schnorrsig_aggverify(const secp256k1_context *ctx, const secp256k1_xonly_pubkey *pubkeys, const unsigned char *msgs32, size_t n, const unsigned char *aggsig, size_t aggsig_len) {
     secp256k1_scalar s;
 

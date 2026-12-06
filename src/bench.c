@@ -85,6 +85,7 @@ static void help(const char *executable_path, int default_iters) {
     printf("    halfagg           : all half aggregation algorithms (aggregate, verify)\n");
     printf("    halfagg_aggregate : half aggregation of Schnorr signatures\n");
     printf("    halfagg_verify    : half aggregate signature verification\n");
+    printf("    halfagg_verify_buffer : half aggregate signature verification with a caller buffer\n");
 #endif
 
     printf("\n");
@@ -210,7 +211,7 @@ int main(int argc, char** argv) {
                          "keygen", "ec_keygen", "ellswift", "encode", "ellswift_encode", "decode",
                          "ellswift_decode", "ellswift_keygen", "ellswift_ecdh", "silentpayments",
                          "silentpayments_scan_nomatch", "silentpayments_scan_worstcase",
-                         "halfagg", "halfagg_aggregate", "halfagg_verify"};
+                         "halfagg", "halfagg_aggregate", "halfagg_verify", "halfagg_verify_buffer"};
     int invalid_args = have_invalid_args(argc, argv, valid_args, ARRAY_SIZE(valid_args));
 
     int default_iters = 20000;
@@ -277,7 +278,7 @@ int main(int argc, char** argv) {
     }
 #endif
 #ifndef ENABLE_MODULE_SCHNORRSIG_HALFAGG
-    if (have_flag(argc, argv, "halfagg") || have_flag(argc, argv, "halfagg_aggregate") || have_flag(argc, argv, "halfagg_verify")) {
+    if (have_flag(argc, argv, "halfagg") || have_flag(argc, argv, "halfagg_aggregate") || have_flag(argc, argv, "halfagg_verify") || have_flag(argc, argv, "halfagg_verify_buffer")) {
         fprintf(stderr, "./bench: Schnorr signature half aggregation module not enabled.\n");
         fprintf(stderr, "See README.md for configuration instructions.\n\n");
         return EXIT_FAILURE;

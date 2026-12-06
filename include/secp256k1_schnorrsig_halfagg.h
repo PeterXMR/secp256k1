@@ -108,6 +108,21 @@ SECP256K1_API SECP256K1_WARN_UNUSED_RESULT int secp256k1_schnorrsig_aggverify(
     size_t aggsig_len
 ) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(5);
 
+SECP256K1_API size_t secp256k1_schnorrsig_aggverify_buffer_size(
+    size_t n
+);
+
+SECP256K1_API SECP256K1_WARN_UNUSED_RESULT int secp256k1_schnorrsig_aggverify_with_buffer(
+    const secp256k1_context *ctx,
+    void *buf,
+    size_t buf_len,
+    const secp256k1_xonly_pubkey *pubkeys,
+    const unsigned char *msgs32,
+    size_t n,
+    const unsigned char *aggsig,
+    size_t aggsig_len
+) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(7);
+
 #ifdef __cplusplus
 }
 #endif
